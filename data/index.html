@@ -1,0 +1,150 @@
+<!DOCTYPE HTML>
+<html>
+<head>
+  <title>Monitor USB com Log</title>
+  <meta charset="UTF-8">
+  <script src="highcharts.js"></script>
+  <style>
+    body { font-family: Arial; text-align: center; margin: 0; background-color: #f4f4f4; }
+    .card { background: white; max-width: 800px; margin: 20px auto; padding: 20px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+    
+    /* Estilo dos Botões */
+    .btn { padding: 10px 20px; font-size: 16px; cursor: pointer; color: white; border: none; border-radius: 5px; margin: 5px; }
+    .btn-connect { background: #28a745; } /* Verde */
+    .btn-down { background: #008CBA; }     /* Azul */
+    .btn-clear { background: #f44336; }    /* Vermelho */
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    
+    #status { font-weight: bold; color: red; }
+  </style>
+</head>
+<body>
+
+  <h2>Monitor Temperatura e RPM (Via USB)</h2>
+
+  <div class="card">
+    <button id="btConnect" class="btn btn-connect" onclick="conectarSerial()">🔌 Conectar ao ESP32</button>
+    <p>Status: <span id="status">Desconectado</span></p>
+    
+    <div id="chart-container" style="height: 400px;"></div>
+    
+    <hr>
+    <h3>Controles de Arquivo</h3>
+    <button id="btDownload" class="btn btn-down" onclick="salvarCSV()" disabled>📥 Baixar CSV</button>
+    <button id="btClear" class="btn btn-clear" onclick="limparDados()" disabled>🗑️ Limpar Gráfico</button>
+    <p>Registros na memória: <span id="contador">0</span></p>
+  </div>
+
+<script>
+  // --- CONFIGURAÇÃO DO GRÁFICO ---
+  var chartT = new Highcharts.Chart({
+    chart:{ renderTo : 'chart-container' },
+    title: { text: 'Leitura via Serial USB' },
+    series: [{ name: 'Temperatura', data: [] }, { name: 'RPM', yAxis: 1, data: [] }],
+    yAxis: [{ title: { text: 'Temp (°C)' } }, { title: { text: 'RPM' }, opposite: true }],
+    xAxis: { type: 'datetime' }
+  });
+
+  // --- VARIÁVEIS DO SISTEMA ---
+  let port;
+  let reader;
+  // Aqui guardamos o histórico para o CSV
+  let logData = [["Tempo", "Temperatura", "RPM"]]; 
+
+  // --- 1. CONEXÃO USB ---
+  async function conectarSerial() {
+    if ("serial" in navigator) {
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 115200 });
+        
+        // Atualiza visual
+        document.getElementById("status").innerHTML = "Conectado e Gravando...";
+        document.getElementById("status").style.color = "green";
+        document.getElementById("btConnect").disabled = true;
+        // Libera os botões de download
+        document.getElementById("btDownload").disabled = false;
+        document.getElementById("btClear").disabled = false;
+
+        lerDados();
+      } catch (err) {
+        console.error("Erro:", err);
+        alert("Erro ao conectar. Feche o Monitor Serial do VS Code antes de conectar aqui!");
+      }
+    } else {
+      alert("Navegador não suportado. Use Chrome ou Edge.");
+    }
+  }
+
+  // --- 2. LEITURA DOS DADOS ---
+  async function lerDados() {
+    const textDecoder = new TextDecoderStream();
+    const readableStreamClosed = port.readable.pipeTo(textDecoder.writable);
+    const reader = textDecoder.readable.getReader();
+
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      
+      let lines = buffer.split('\n');
+      buffer = lines.pop(); 
+
+      for (let line of lines) {
+        try {
+            if(line.trim().startsWith('{')) {
+                let obj = JSON.parse(line);
+                let now = new Date();
+                let x = now.getTime();
+                
+                // Atualiza Gráfico (Mantém 50 pontos visíveis)
+                let shift = chartT.series[0].data.length > 50; 
+                chartT.series[0].addPoint([x, obj.temp], true, shift);
+                chartT.series[1].addPoint([x, obj.rpm], true, shift);
+
+                // --- GUARDA NO CSV (Memória do Navegador) ---
+                let timeStr = now.toLocaleTimeString();
+                logData.push([timeStr, obj.temp, obj.rpm]);
+                
+                // Atualiza contador na tela
+                document.getElementById("contador").innerText = logData.length - 1;
+            }
+        } catch (e) { console.log("Dado incompleto ignorado"); }
+      }
+    }
+  }
+
+  // --- 3. FUNÇÃO PARA BAIXAR CSV (OFFLINE) ---
+  function salvarCSV() {
+    let csvContent = "data:text/csv;charset=utf-8,";
+    
+    // Converte a lista em texto separado por vírgula
+    logData.forEach(function(rowArray) {
+        let row = rowArray.join(",");
+        csvContent += row + "\r\n";
+    });
+
+    // Cria o link de download invisível e clica nele
+    var encodedUri = encodeURI(csvContent);
+    var link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", "dados_motor_usb.csv");
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+  // --- 4. FUNÇÃO PARA LIMPAR ---
+  function limparDados() {
+    if(confirm("Isso vai apagar o gráfico e o histórico atual. Confirma?")) {
+        chartT.series[0].setData([]);
+        chartT.series[1].setData([]);
+        logData = [["Tempo", "Temperatura", "RPM"]];
+        document.getElementById("contador").innerText = "0";
+    }
+  }
+</script>
+</body>
+</html>
